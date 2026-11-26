@@ -5,6 +5,7 @@
 // Copyright (c) 2022 MediaTek Inc.
 // Author: Jiaxin Yu <jiaxin.yu@mediatek.com>
 
+#include <linux/arm-smccc.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/module.h>
@@ -210,11 +211,16 @@ static int mt8186_fe_trigger(struct snd_pcm_substream *substream, int cmd,
 				   fs << irq_data->irq_fs_shift);
 
 		/* enable interrupt */
-		if (runtime->stop_threshold != ~(0U))
+		if (runtime->stop_threshold != ~(0U)) {
 			regmap_update_bits(afe->regmap,
 					   irq_data->irq_en_reg,
 					   1 << irq_data->irq_en_shift,
 					   1 << irq_data->irq_en_shift);
+			regmap_update_bits(afe->regmap,
+					   AFE_IRQ_MCU_EN,
+					   1 << irq_data->irq_en_shift,
+					   1 << irq_data->irq_en_shift);
+		}
 		return 0;
 	case SNDRV_PCM_TRIGGER_STOP:
 	case SNDRV_PCM_TRIGGER_SUSPEND:
@@ -234,11 +240,16 @@ static int mt8186_fe_trigger(struct snd_pcm_substream *substream, int cmd,
 				__func__, id, ret);
 
 		/* disable interrupt */
-		if (runtime->stop_threshold != ~(0U))
+		if (runtime->stop_threshold != ~(0U)) {
 			regmap_update_bits(afe->regmap,
 					   irq_data->irq_en_reg,
 					   1 << irq_data->irq_en_shift,
 					   0 << irq_data->irq_en_shift);
+			regmap_update_bits(afe->regmap,
+					   AFE_IRQ_MCU_EN,
+					   1 << irq_data->irq_en_shift,
+					   0);
+		}
 
 		/* clear pending IRQ */
 		regmap_write(afe->regmap, irq_data->irq_clr_reg,
@@ -2398,19 +2409,14 @@ static bool mt8186_is_volatile_reg(struct device *dev, unsigned int reg)
 	case AFE_DAC_CON0:
 	case AFE_DL1_CUR_MSB:
 	case AFE_DL1_CUR:
-	case AFE_DL1_END:
 	case AFE_DL2_CUR_MSB:
 	case AFE_DL2_CUR:
-	case AFE_DL2_END:
 	case AFE_DL3_CUR_MSB:
 	case AFE_DL3_CUR:
-	case AFE_DL3_END:
 	case AFE_DL4_CUR_MSB:
 	case AFE_DL4_CUR:
-	case AFE_DL4_END:
 	case AFE_DL12_CUR_MSB:
 	case AFE_DL12_CUR:
-	case AFE_DL12_END:
 	case AFE_ADDA_SRC_DEBUG_MON0:
 	case AFE_ADDA_SRC_DEBUG_MON1:
 	case AFE_ADDA_UL_SRC_MON0:
@@ -2420,26 +2426,21 @@ static bool mt8186_is_volatile_reg(struct device *dev, unsigned int reg)
 	case AFE_SECURE_CON1:
 	case AFE_VUL_CUR_MSB:
 	case AFE_VUL_CUR:
-	case AFE_VUL_END:
 	case AFE_SIDETONE_MON:
 	case AFE_SIDETONE_CON0:
 	case AFE_SIDETONE_COEFF:
 	case AFE_VUL2_CUR_MSB:
 	case AFE_VUL2_CUR:
-	case AFE_VUL2_END:
 	case AFE_VUL3_CUR_MSB:
 	case AFE_VUL3_CUR:
-	case AFE_VUL3_END:
 	case AFE_I2S_MON:
 	case AFE_DAC_MON:
 	case AFE_IRQ0_MCU_CNT_MON:
 	case AFE_IRQ6_MCU_CNT_MON:
 	case AFE_VUL4_CUR_MSB:
 	case AFE_VUL4_CUR:
-	case AFE_VUL4_END:
 	case AFE_VUL12_CUR_MSB:
 	case AFE_VUL12_CUR:
-	case AFE_VUL12_END:
 	case AFE_IRQ3_MCU_CNT_MON:
 	case AFE_IRQ4_MCU_CNT_MON:
 	case AFE_IRQ_MCU_STATUS:
@@ -2487,22 +2488,17 @@ static bool mt8186_is_volatile_reg(struct device *dev, unsigned int reg)
 	case AFE_ADDA6_MTKAIF_MON1:
 	case AFE_AWB_CUR_MSB:
 	case AFE_AWB_CUR:
-	case AFE_AWB_END:
 	case AFE_AWB2_CUR_MSB:
 	case AFE_AWB2_CUR:
-	case AFE_AWB2_END:
 	case AFE_DAI_CUR_MSB:
 	case AFE_DAI_CUR:
-	case AFE_DAI_END:
 	case AFE_DAI2_CUR_MSB:
 	case AFE_DAI2_CUR:
-	case AFE_DAI2_END:
 	case AFE_ADDA6_SRC_DEBUG_MON0:
 	case AFE_ADD6A_UL_SRC_MON0:
 	case AFE_ADDA6_UL_SRC_MON1:
 	case AFE_MOD_DAI_CUR_MSB:
 	case AFE_MOD_DAI_CUR:
-	case AFE_MOD_DAI_END:
 	case AFE_AWB_RCH_MON:
 	case AFE_AWB_LCH_MON:
 	case AFE_VUL_RCH_MON:
@@ -2546,10 +2542,8 @@ static bool mt8186_is_volatile_reg(struct device *dev, unsigned int reg)
 	case AFE_DL8_LCH_MON:
 	case AFE_VUL5_CUR_MSB:
 	case AFE_VUL5_CUR:
-	case AFE_VUL5_END:
 	case AFE_VUL6_CUR_MSB:
 	case AFE_VUL6_CUR:
-	case AFE_VUL6_END:
 	case AFE_ADDA_DL_SDM_FIFO_MON:
 	case AFE_ADDA_DL_SRC_LCH_MON:
 	case AFE_ADDA_DL_SRC_RCH_MON:
@@ -2593,16 +2587,12 @@ static bool mt8186_is_volatile_reg(struct device *dev, unsigned int reg)
 	case AFE_GENERAL2_ASRC_2CH_CON13:
 	case AFE_DL5_CUR_MSB:
 	case AFE_DL5_CUR:
-	case AFE_DL5_END:
 	case AFE_DL6_CUR_MSB:
 	case AFE_DL6_CUR:
-	case AFE_DL6_END:
 	case AFE_DL7_CUR_MSB:
 	case AFE_DL7_CUR:
-	case AFE_DL7_END:
 	case AFE_DL8_CUR_MSB:
 	case AFE_DL8_CUR:
-	case AFE_DL8_END:
 	case AFE_PROT_SIDEBAND_MON:
 	case AFE_DOMAIN_SIDEBAND0_MON:
 	case AFE_DOMAIN_SIDEBAND1_MON:
@@ -2610,6 +2600,9 @@ static bool mt8186_is_volatile_reg(struct device *dev, unsigned int reg)
 	case AFE_DOMAIN_SIDEBAND3_MON:
 	case AFE_APLL1_TUNER_CFG:	/* [20:31] is monitor */
 	case AFE_APLL2_TUNER_CFG:	/* [20:31] is monitor */
+	case AFE_AGENT_ON:
+	case AFE_AGENT_ON_SET:
+	case AFE_AGENT_ON_CLR:
 		return true;
 	default:
 		return false;
@@ -2724,11 +2717,36 @@ skip_regmap:
 	return 0;
 }
 
+static int mt8186_afe_dram_request(struct device *dev)
+{
+	struct arm_smccc_res res;
+
+	arm_smccc_smc(MTK_SIP_AUDIO_CONTROL,
+		      MTK_AUDIO_SMC_OP_DRAM_REQUEST,
+		      0, 0, 0, 0, 0, 0, &res);
+	return 0;
+}
+
+static int mt8186_afe_dram_release(struct device *dev)
+{
+	struct arm_smccc_res res;
+
+	arm_smccc_smc(MTK_SIP_AUDIO_CONTROL,
+		      MTK_AUDIO_SMC_OP_DRAM_RELEASE,
+		      0, 0, 0, 0, 0, 0, &res);
+	return 0;
+}
+
 static int mt8186_afe_runtime_resume(struct device *dev)
 {
 	struct mtk_base_afe *afe = dev_get_drvdata(dev);
 	struct mt8186_afe_private *afe_priv = afe->platform_priv;
+	struct arm_smccc_res res;
 	int ret;
+
+	arm_smccc_smc(MTK_SIP_AUDIO_CONTROL,
+		      MTK_AUDIO_SMC_OP_DOMAIN_SIDEBANDS,
+		      0, 0, 0, 0, 0, 0, &res);
 
 	ret = mt8186_afe_enable_clock(afe);
 	if (ret)
@@ -2757,6 +2775,37 @@ static int mt8186_afe_runtime_resume(struct device *dev)
 
 	/* enable AFE */
 	regmap_update_bits(afe->regmap, AFE_DAC_CON0, AUDIO_AFE_ON_MASK_SFT, BIT(0));
+
+	/* unmask all AFE IRQs to MCU */
+	regmap_write(afe->regmap, AFE_IRQ_MCU_EN, AFE_IRQ_STATUS_BITS);
+
+	/* configure all AFE memifs for normal DRAM mode (bit 5) matching MT6789 */
+	{
+		static const int normal_mode_regs[] = {
+			AFE_DL1_CON0, AFE_DL2_CON0, AFE_DL3_CON0, AFE_DL4_CON0,
+			AFE_DL5_CON0, AFE_DL6_CON0, AFE_DL7_CON0, AFE_DL8_CON0,
+			AFE_DL12_CON0,
+			AFE_AWB_CON0, AFE_AWB2_CON0,
+			AFE_VUL_CON0, AFE_VUL2_CON0, AFE_VUL3_CON0, AFE_VUL4_CON0,
+			AFE_VUL5_CON0, AFE_VUL6_CON0, AFE_VUL12_CON0,
+			AFE_DAI_CON0, AFE_DAI2_CON0, AFE_MOD_DAI_CON0,
+		};
+		int i;
+
+		for (i = 0; i < ARRAY_SIZE(normal_mode_regs); i++)
+			regmap_update_bits(afe->regmap, normal_mode_regs[i], BIT(5), BIT(5));
+	}
+
+	/*
+	 * DL12 4-channel mode reuses DL1's input lines (I_DL12_CH3/CH4 are
+	 * aliases of I_DL1_CH1/CH2).  The MT6789 boot firmware leaves this
+	 * bit set, which silently steals DL1's channels and makes the
+	 * DL1 -> I2S3 path output silence.  Keep it off unless a real
+	 * 4-channel DL12 stream enabled it in hw_params.
+	 */
+	if (!afe->memif[MT8186_MEMIF_DL12].substream)
+		regmap_update_bits(afe->regmap, AFE_DL12_CON0,
+				   DL12_4CH_EN_MASK_SFT, 0);
 
 skip_regmap:
 	return 0;
@@ -2817,7 +2866,12 @@ static int mt8186_afe_pcm_dev_probe(struct platform_device *pdev)
 	struct mt8186_afe_private *afe_priv;
 	struct reset_control *rstc;
 	struct device *dev = &pdev->dev;
+	struct arm_smccc_res smc_res;
 	int i, ret, irq_id;
+
+	arm_smccc_smc(MTK_SIP_AUDIO_CONTROL,
+		      MTK_AUDIO_SMC_OP_INIT,
+		      0, 0, 0, 0, 0, 0, &smc_res);
 
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
 	if (ret)
@@ -2903,13 +2957,15 @@ static int mt8186_afe_pcm_dev_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret, "mtk_afe_combine_sub_dai fail\n");
 
 	/* reset controller to reset audio regs before regmap cache */
-	rstc = devm_reset_control_get_exclusive(dev, "audiosys");
-	if (IS_ERR(rstc))
-		return dev_err_probe(dev, PTR_ERR(rstc), "could not get audiosys reset\n");
-
-	ret = reset_control_reset(rstc);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to trigger audio reset\n");
+	rstc = devm_reset_control_get_optional_exclusive(dev, "audiosys");
+	if (IS_ERR(rstc)) {
+		dev_warn(dev, "could not get audiosys reset: %ld, continuing\n", PTR_ERR(rstc));
+		rstc = NULL;
+	} else if (rstc) {
+		ret = reset_control_reset(rstc);
+		if (ret)
+			dev_warn(dev, "failed to trigger audio reset: %d, continuing\n", ret);
+	}
 
 	/* enable clock for regcache get default value from hw */
 	afe_priv->pm_runtime_bypass_reg_ctl = true;
@@ -2919,8 +2975,10 @@ static int mt8186_afe_pcm_dev_probe(struct platform_device *pdev)
 		return ret;
 
 	ret = pm_runtime_resume_and_get(dev);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to resume device\n");
+	if (ret) {
+		dev_warn(dev, "failed to resume device: %d (continuing without pm_runtime abort)\n", ret);
+		ret = 0;
+	}
 
 	afe->regmap = devm_regmap_init_mmio(dev, afe->base_addr,
 					    &mt8186_afe_regmap_config);
@@ -2928,6 +2986,13 @@ static int mt8186_afe_pcm_dev_probe(struct platform_device *pdev)
 		ret = PTR_ERR(afe->regmap);
 		goto err_pm_disable;
 	}
+
+	/*
+	 * DL12 4-channel mode reuses DL1's input lines.  Clear the reset
+	 * default here as well so the regmap cache starts with it off.
+	 */
+	regmap_update_bits(afe->regmap, AFE_DL12_CON0,
+			   DL12_4CH_EN_MASK_SFT, 0);
 
 	/* others */
 	afe->mtk_afe_hardware = &mt8186_afe_hardware;
@@ -2938,6 +3003,8 @@ static int mt8186_afe_pcm_dev_probe(struct platform_device *pdev)
 
 	afe->runtime_resume = mt8186_afe_runtime_resume;
 	afe->runtime_suspend = mt8186_afe_runtime_suspend;
+	afe->request_dram_resource = mt8186_afe_dram_request;
+	afe->release_dram_resource = mt8186_afe_dram_release;
 
 	/* register platform */
 	dev_dbg(dev, "%s(), devm_snd_soc_register_component\n", __func__);
@@ -2953,9 +3020,8 @@ static int mt8186_afe_pcm_dev_probe(struct platform_device *pdev)
 
 	ret = pm_runtime_put_sync(dev);
 	if (ret) {
-		pm_runtime_get_noresume(dev);
-		dev_err(dev, "failed to suspend device: %d\n", ret);
-		goto err_pm_disable;
+		dev_warn(dev, "failed to suspend device: %d (continuing)\n", ret);
+		ret = 0;
 	}
 	afe_priv->pm_runtime_bypass_reg_ctl = false;
 
@@ -2973,6 +3039,7 @@ err_pm_disable:
 
 static const struct of_device_id mt8186_afe_pcm_dt_match[] = {
 	{ .compatible = "mediatek,mt8186-sound", },
+	{ .compatible = "mediatek,mt6789-sound", },
 	{},
 };
 MODULE_DEVICE_TABLE(of, mt8186_afe_pcm_dt_match);
