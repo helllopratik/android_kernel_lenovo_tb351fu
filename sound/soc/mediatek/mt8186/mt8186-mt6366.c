@@ -75,14 +75,6 @@ static struct snd_soc_codec_conf mt8186_mt6366_rt1019_rt5682s_codec_conf[] = {
 		.dlc = COMP_CODEC_CONF("mt6358-sound"),
 		.name_prefix = "Mt6366",
 	},
-	{
-		.dlc = COMP_CODEC_CONF("bt-sco"),
-		.name_prefix = "Mt8186 bt",
-	},
-	{
-		.dlc = COMP_CODEC_CONF("hdmi-audio-codec"),
-		.name_prefix = "Mt8186 hdmi",
-	},
 };
 
 static int dmic_get(struct snd_kcontrol *kcontrol,
@@ -221,7 +213,10 @@ static int mt8186_headset_codec_init(struct snd_soc_pcm_runtime *rtd)
 	snd_jack_set_key(jack->jack, SND_JACK_BTN_3, hs_keys[3]);
 
 	type = SND_JACK_HEADSET | SND_JACK_BTN_0 | SND_JACK_BTN_1 | SND_JACK_BTN_2 | SND_JACK_BTN_3;
-	return snd_soc_component_set_jack(cmpnt_codec, jack, (void *)&type);
+	ret = snd_soc_component_set_jack(cmpnt_codec, jack, (void *)&type);
+	if (ret && ret != -ENOTSUPP)
+		return ret;
+	return 0;
 }
 
 static int mt8186_da7219_i2s_hw_params(struct snd_pcm_substream *substream,
@@ -344,7 +339,23 @@ static const struct snd_soc_ops mt8186_rt5682s_i2s_ops = {
 	.hw_params = mt8186_rt5682s_i2s_hw_params,
 };
 
-static int mt8186_mt6366_rt1019_rt5682s_hdmi_init(struct snd_soc_pcm_runtime *rtd)
+static int mt8186_i2s3_hw_params(struct snd_pcm_substream *substream,
+				 struct snd_pcm_hw_params *params)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	unsigned int rate = params_rate(params);
+	unsigned int mclk_fs_ratio = 128;
+	unsigned int mclk_fs = rate * mclk_fs_ratio;
+
+	return snd_soc_dai_set_sysclk(cpu_dai, 0, mclk_fs, SND_SOC_CLOCK_OUT);
+}
+
+static const struct snd_soc_ops mt8186_i2s3_ops = {
+	.hw_params = mt8186_i2s3_hw_params,
+};
+
+static int __maybe_unused mt8186_mt6366_rt1019_rt5682s_hdmi_init(struct snd_soc_pcm_runtime *rtd)
 {
 	struct snd_soc_component *cmpnt_afe =
 		snd_soc_rtdcom_lookup(rtd, AFE_PCM_NAME);
@@ -368,7 +379,10 @@ static int mt8186_mt6366_rt1019_rt5682s_hdmi_init(struct snd_soc_pcm_runtime *rt
 		return ret;
 	}
 
-	return snd_soc_component_set_jack(cmpnt_codec, jack, NULL);
+	ret = snd_soc_component_set_jack(cmpnt_codec, jack, NULL);
+	if (ret && ret != -ENOTSUPP)
+		return ret;
+	return 0;
 }
 
 static int mt8186_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
@@ -534,9 +548,7 @@ SND_SOC_DAILINK_DEFS(hostless_src_bargein,
 SND_SOC_DAILINK_DEFS(adda,
 		     DAILINK_COMP_ARRAY(COMP_CPU("ADDA")),
 		     DAILINK_COMP_ARRAY(COMP_CODEC("mt6358-sound",
-						   "mt6358-snd-codec-aif1"),
-					COMP_CODEC("dmic-codec",
-						   "dmic-hifi")),
+						   "mt6358-snd-codec-aif1")),
 		     DAILINK_COMP_ARRAY(COMP_EMPTY()));
 SND_SOC_DAILINK_DEFS(i2s0,
 		     DAILINK_COMP_ARRAY(COMP_CPU("I2S0")),
@@ -576,7 +588,7 @@ SND_SOC_DAILINK_DEFS(connsys_i2s,
 		     DAILINK_COMP_ARRAY(COMP_EMPTY()));
 SND_SOC_DAILINK_DEFS(pcm1,
 		     DAILINK_COMP_ARRAY(COMP_CPU("PCM 1")),
-		     DAILINK_COMP_ARRAY(COMP_CODEC("bt-sco", "bt-sco-pcm-wb")),
+		     DAILINK_COMP_ARRAY(COMP_DUMMY()),
 		     DAILINK_COMP_ARRAY(COMP_EMPTY()));
 SND_SOC_DAILINK_DEFS(tdm_in,
 		     DAILINK_COMP_ARRAY(COMP_CPU("TDM IN")),
@@ -887,10 +899,10 @@ static struct snd_soc_dai_link mt8186_mt6366_rt1019_rt5682s_dai_links[] = {
 		.no_pcm = 1,
 		.dai_fmt = SND_SOC_DAIFMT_I2S |
 			   SND_SOC_DAIFMT_IB_IF |
-			   SND_SOC_DAIFMT_CBM_CFM,
+			   SND_SOC_DAIFMT_CBS_CFS,
+		.ops = &mt8186_i2s3_ops,
 		.dpcm_playback = 1,
 		.ignore_suspend = 1,
-		.init = mt8186_mt6366_rt1019_rt5682s_hdmi_init,
 		SND_SOC_DAILINK_REG(i2s3),
 	},
 	{
@@ -1062,9 +1074,20 @@ mt8186_mt6366_rt1019_rt5682s_widgets[] = {
 
 static const struct snd_soc_dapm_route
 mt8186_mt6366_rt1019_rt5682s_routes[] = {
-	/* SPK */
+	/* SPK - 8x AW88395 smart PAs on Lenovo Tab Plus */
+	{ "Speakers", NULL, "2-0034 DAC Output" },
+	{ "Speakers", NULL, "2-0035 DAC Output" },
+	{ "Speakers", NULL, "2-0036 DAC Output" },
+	{ "Speakers", NULL, "2-0037 DAC Output" },
+	{ "Speakers", NULL, "6-0034 DAC Output" },
+	{ "Speakers", NULL, "6-0035 DAC Output" },
+	{ "Speakers", NULL, "6-0036 DAC Output" },
+	{ "Speakers", NULL, "6-0037 DAC Output" },
+	/* Fallback RT1019 widget */
 	{ "Speakers", NULL, "Speaker" },
-	/* Headset */
+	/* Headphone */
+	{ "Headphone", NULL, "Headphone L" },
+	{ "Headphone", NULL, "Headphone R" },
 	{ "Headphone", NULL, "HPOL" },
 	{ "Headphone", NULL, "HPOR" },
 	{ "IN1P", NULL, "Headset Mic" },
@@ -1184,46 +1207,51 @@ static int mt8186_mt6366_legacy_probe(struct mtk_soc_card_data *soc_card_data)
 	struct device *dev = card->dev;
 	struct snd_soc_dai_link *dai_link;
 	struct device_node *headset_codec, *playback_codec;
-	int ret, i;
+	int ret = 0, i;
 
 	playback_codec = of_get_child_by_name(dev->of_node, "playback-codecs");
 	if (!playback_codec)
-		return dev_err_probe(dev, -EINVAL,
-				     "Property 'playback-codecs' missing or invalid\n");
+		playback_codec = of_get_child_by_name(dev->of_node, "mediatek,speaker-codec");
 
 	headset_codec = of_get_child_by_name(dev->of_node, "headset-codec");
-	if (!headset_codec) {
-		of_node_put(playback_codec);
-		return dev_err_probe(dev, -EINVAL,
-				     "Property 'headset-codec' missing or invalid\n");
-	}
 
 	for_each_card_prelinks(card, i, dai_link) {
-		ret = mt8186_mt6366_card_set_be_link(card, dai_link, playback_codec, "I2S3");
-		if (ret) {
-			dev_err_probe(dev, ret, "%s set playback_codec fail\n",
-				      dai_link->name);
-			break;
+		if (playback_codec) {
+			ret = mt8186_mt6366_card_set_be_link(card, dai_link, playback_codec, "I2S3");
+			if (ret) {
+				dev_warn(dev, "%s set playback_codec warning: %d\n",
+					 dai_link->name, ret);
+				ret = 0;
+			}
 		}
 
-		ret = mt8186_mt6366_card_set_be_link(card, dai_link, headset_codec, "I2S0");
-		if (ret) {
-			dev_err_probe(dev, ret, "%s set headset_codec fail\n",
-				      dai_link->name);
-			break;
+		if (headset_codec) {
+			ret = mt8186_mt6366_card_set_be_link(card, dai_link, headset_codec, "I2S0");
+			if (ret)
+				dev_warn(dev, "%s set headset_codec I2S0 warning: %d\n",
+					 dai_link->name, ret);
+
+			ret = mt8186_mt6366_card_set_be_link(card, dai_link, headset_codec, "I2S1");
+			if (ret)
+				dev_warn(dev, "%s set headset_codec I2S1 warning: %d\n",
+					 dai_link->name, ret);
+			ret = 0;
 		}
 
-		ret = mt8186_mt6366_card_set_be_link(card, dai_link, headset_codec, "I2S1");
-		if (ret) {
-			dev_err_probe(dev, ret, "%s set headset_codec fail\n",
-				      dai_link->name);
-			break;
+		/* Guard: if any DAI link has no codec assigned, set dummy to prevent EPROBE_DEFER */
+		if (!dai_link->codecs || dai_link->num_codecs == 0 ||
+		    (dai_link->num_codecs == 1 &&
+		     !dai_link->codecs->name && !dai_link->codecs->of_node)) {
+			dai_link->codecs = &snd_soc_dummy_dlc;
+			dai_link->num_codecs = 1;
 		}
 	}
-	of_node_put(headset_codec);
-	of_node_put(playback_codec);
+	if (headset_codec)
+		of_node_put(headset_codec);
+	if (playback_codec)
+		of_node_put(playback_codec);
 
-	return ret;
+	return 0;
 }
 
 static int mt8186_mt6366_soc_card_probe(struct mtk_soc_card_data *soc_card_data, bool legacy)
@@ -1262,6 +1290,7 @@ static int mt8186_mt6366_soc_card_probe(struct mtk_soc_card_data *soc_card_data,
 				dai_link->be_hw_params_fixup = mt8186_i2s_hw_params_24le_fixup;
 			else
 				dai_link->be_hw_params_fixup = mt8186_i2s_hw_params_32le_fixup;
+			dai_link->ops = &mt8186_i2s3_ops;
 		}
 	}
 
@@ -1357,6 +1386,10 @@ static const struct mtk_soundcard_pdata mt8186_mt6366_rt5650_pdata = {
 
 #if IS_ENABLED(CONFIG_OF)
 static const struct of_device_id mt8186_mt6366_dt_match[] = {
+	{
+		.compatible = "mediatek,mt6789-mt6366-sound",
+		.data = &mt8186_mt6366_rt1019_rt5682s_pdata,
+	},
 	{
 		.compatible = "mediatek,mt8186-mt6366-rt1019-rt5682s-sound",
 		.data = &mt8186_mt6366_rt1019_rt5682s_pdata,
