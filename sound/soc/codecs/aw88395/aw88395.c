@@ -26,6 +26,8 @@ static const struct regmap_config aw88395_remap_config = {
 	.val_format_endian = REGMAP_ENDIAN_BIG,
 };
 
+static int aw88395_request_firmware_file(struct aw88395 *aw88395);
+
 static void aw88395_start_pa(struct aw88395 *aw88395)
 {
 	int ret, i;
@@ -37,8 +39,9 @@ static void aw88395_start_pa(struct aw88395 *aw88395)
 			ret = aw88395_dev_fw_update(aw88395->aw_pa, AW88395_DSP_FW_UPDATE_ON, true);
 			if (ret < 0) {
 				dev_err(aw88395->aw_pa->dev, "fw update failed");
-				continue;
 			}
+			msleep(20);
+			continue;
 		} else {
 			dev_info(aw88395->aw_pa->dev, "start success\n");
 			break;
@@ -60,8 +63,11 @@ static void aw88395_start(struct aw88395 *aw88395, bool sync_start)
 {
 	int ret;
 
-	if (aw88395->aw_pa->fw_status != AW88395_DEV_FW_OK)
-		return;
+	if (aw88395->aw_pa->fw_status != AW88395_DEV_FW_OK) {
+		ret = aw88395_request_firmware_file(aw88395);
+		if (ret < 0)
+			return;
+	}
 
 	if (aw88395->aw_pa->status == AW88395_DEV_PW_ON)
 		return;
@@ -77,7 +83,7 @@ static void aw88395_start(struct aw88395 *aw88395, bool sync_start)
 	else
 		queue_delayed_work(system_wq,
 			&aw88395->start_work,
-			AW88395_START_WORK_DELAY_MS);
+			msecs_to_jiffies(AW88395_START_WORK_DELAY_MS));
 }
 
 static struct snd_soc_dai_driver aw88395_dai[] = {
@@ -370,10 +376,11 @@ static int aw88395_playback_event(struct snd_soc_dapm_widget *w,
 
 	mutex_lock(&aw88395->lock);
 	switch (event) {
-	case SND_SOC_DAPM_PRE_PMU:
+	case SND_SOC_DAPM_POST_PMU:
 		aw88395_start(aw88395, AW88395_ASYNC_START);
 		break;
 	case SND_SOC_DAPM_POST_PMD:
+		cancel_delayed_work_sync(&aw88395->start_work);
 		aw88395_dev_stop(aw88395->aw_pa);
 		break;
 	default:
@@ -388,7 +395,7 @@ static const struct snd_soc_dapm_widget aw88395_dapm_widgets[] = {
 	 /* playback */
 	SND_SOC_DAPM_AIF_IN_E("AIF_RX", "Speaker_Playback", 0, 0, 0, 0,
 					aw88395_playback_event,
-					SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+					SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_OUTPUT("DAC Output"),
 
 	/* capture */
@@ -406,6 +413,9 @@ static int aw88395_codec_probe(struct snd_soc_component *component)
 	struct snd_soc_dapm_context *dapm = snd_soc_component_get_dapm(component);
 	struct aw88395 *aw88395 = snd_soc_component_get_drvdata(component);
 	int ret;
+
+	if (!component->name_prefix)
+		component->name_prefix = dev_name(component->dev);
 
 	INIT_DELAYED_WORK(&aw88395->start_work, aw88395_startup_work);
 
@@ -471,6 +481,8 @@ static int aw88395_request_firmware_file(struct aw88395 *aw88395)
 	aw88395->aw_pa->fw_status = AW88395_DEV_FW_FAILED;
 
 	ret = request_firmware(&cont, AW88395_ACF_FILE, aw88395->aw_pa->dev);
+	if ((ret < 0) || (!cont))
+		ret = request_firmware(&cont, "aw883xx_acf.bin", aw88395->aw_pa->dev);
 	if ((ret < 0) || (!cont)) {
 		dev_err(aw88395->aw_pa->dev, "load [%s] failed!", AW88395_ACF_FILE);
 		return ret;
@@ -496,12 +508,10 @@ static int aw88395_request_firmware_file(struct aw88395 *aw88395)
 
 	dev_dbg(aw88395->aw_pa->dev, "%s : bin load success\n", __func__);
 
-	mutex_lock(&aw88395->lock);
 	/* aw device init */
 	ret = aw88395_dev_init(aw88395->aw_pa, aw88395->aw_cfg);
 	if (ret < 0)
 		dev_err(aw88395->aw_pa->dev, "dev init failed");
-	mutex_unlock(&aw88395->lock);
 
 	return ret;
 }
@@ -543,10 +553,8 @@ static int aw88395_i2c_probe(struct i2c_client *i2c)
 		return ret;
 
 	ret = aw88395_request_firmware_file(aw88395);
-	if (ret < 0) {
-		dev_err(&i2c->dev, "%s failed\n", __func__);
-		return ret;
-	}
+	if (ret < 0)
+		dev_warn(&i2c->dev, "%s: firmware not loaded yet, continuing\n", __func__);
 
 	ret = devm_snd_soc_register_component(&i2c->dev,
 			&soc_codec_dev_aw88395,
@@ -561,13 +569,22 @@ static int aw88395_i2c_probe(struct i2c_client *i2c)
 
 static const struct i2c_device_id aw88395_i2c_id[] = {
 	{ AW88395_I2C_NAME },
+	{ "aw883xx_smartpa" },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, aw88395_i2c_id);
 
+static const struct of_device_id aw88395_of_match[] = {
+	{ .compatible = "awinic,aw88395" },
+	{ .compatible = "awinic,aw883xx_smartpa" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, aw88395_of_match);
+
 static struct i2c_driver aw88395_i2c_driver = {
 	.driver = {
 		.name = AW88395_I2C_NAME,
+		.of_match_table = of_match_ptr(aw88395_of_match),
 	},
 	.probe = aw88395_i2c_probe,
 	.id_table = aw88395_i2c_id,

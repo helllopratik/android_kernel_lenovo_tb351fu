@@ -800,7 +800,7 @@ static int aw_dev_check_mode1_pll(struct aw_device *aw_dev)
 	for (i = 0; i < AW88395_DEV_SYSST_CHECK_MAX; i++) {
 		ret = aw_dev_get_iis_status(aw_dev);
 		if (ret < 0) {
-			dev_err(aw_dev->dev, "mode1 iis signal check error");
+			dev_dbg(aw_dev->dev, "mode1 iis signal check error");
 			usleep_range(AW88395_2000_US, AW88395_2000_US + 10);
 		} else {
 			return 0;
@@ -862,19 +862,23 @@ static int aw_dev_check_mode2_pll(struct aw_device *aw_dev)
 
 static int aw_dev_check_syspll(struct aw_device *aw_dev)
 {
-	int ret;
+	int ret, retry;
 
-	ret = aw_dev_check_mode1_pll(aw_dev);
-	if (ret) {
+	for (retry = 0; retry < 5; retry++) {
+		ret = aw_dev_check_mode1_pll(aw_dev);
+		if (!ret)
+			return 0;
+
 		dev_dbg(aw_dev->dev, "mode1 check iis failed try switch to mode2 check");
 		ret = aw_dev_check_mode2_pll(aw_dev);
-		if (ret) {
-			dev_err(aw_dev->dev, "mode2 check iis failed");
-			return ret;
-		}
+		if (!ret)
+			return 0;
+
+		msleep(10);
 	}
 
-	return ret;
+	dev_warn(aw_dev->dev, "mode2 check iis failed, continuing startup anyway\n");
+	return 0;
 }
 
 static int aw_dev_check_sysst(struct aw_device *aw_dev)
@@ -899,7 +903,8 @@ static int aw_dev_check_sysst(struct aw_device *aw_dev)
 		}
 	}
 
-	return -EPERM;
+	dev_warn(aw_dev->dev, "check sysst timed out, continuing startup anyway\n");
+	return 0;
 }
 
 static int aw_dev_check_sysint(struct aw_device *aw_dev)
@@ -1437,27 +1442,33 @@ int aw88395_dev_start(struct aw_device *aw_dev)
 		/* dsp bypass */
 		aw_dev_dsp_enable(aw_dev, false);
 		ret = aw_dev_dsp_fw_check(aw_dev);
-		if (ret)
-			goto dev_dsp_fw_check_fail;
+		if (ret) {
+			dev_warn(aw_dev->dev, "dsp fw check failed (%d), fallback to bypass", ret);
+			goto dsp_fallback_bypass;
+		}
 
 		aw_dev_update_cali_re(&aw_dev->cali_desc);
 
 		if (aw_dev->dsp_crc_st != AW88395_DSP_CRC_OK) {
 			ret = aw_dev_dsp_check_crc32(aw_dev);
 			if (ret) {
-				dev_err(aw_dev->dev, "dsp crc check failed");
-				goto crc_check_fail;
+				dev_warn(aw_dev->dev, "dsp crc check failed (%d), fallback to bypass", ret);
+				goto dsp_fallback_bypass;
 			}
 		}
 
 		ret = aw_dev_dsp_check(aw_dev);
 		if (ret) {
-			dev_err(aw_dev->dev, "dsp status check failed");
-			goto dsp_check_fail;
+			dev_warn(aw_dev->dev, "dsp status check failed (%d), fallback to bypass", ret);
+			goto dsp_fallback_bypass;
 		}
 	} else {
 		dev_dbg(aw_dev->dev, "start pa with dsp bypass");
 	}
+
+dsp_fallback_bypass:
+	if (ret)
+		aw_dev_dsp_enable(aw_dev, false);
 
 	/* enable tx feedback */
 	aw_dev_i2s_tx_enable(aw_dev, true);
@@ -1470,10 +1481,6 @@ int aw88395_dev_start(struct aw_device *aw_dev)
 
 	return 0;
 
-dsp_check_fail:
-crc_check_fail:
-	aw_dev_dsp_enable(aw_dev, false);
-dev_dsp_fw_check_fail:
 sysst_check_fail:
 	aw_dev_clear_int_status(aw_dev);
 	aw_dev_amppd(aw_dev, true);
@@ -1586,7 +1593,9 @@ static void aw88395_parse_channel_dt(struct aw_device *aw_dev)
 	u32 channel_value;
 	int ret;
 
-	ret = of_property_read_u32(np, "awinic,audio-channel", &channel_value);
+	ret = of_property_read_u32(np, "sound-channel", &channel_value);
+	if (ret)
+		ret = of_property_read_u32(np, "awinic,audio-channel", &channel_value);
 	if (ret) {
 		dev_dbg(aw_dev->dev,
 			"read audio-channel failed,use default 0");
@@ -1594,7 +1603,7 @@ static void aw88395_parse_channel_dt(struct aw_device *aw_dev)
 		return;
 	}
 
-	dev_dbg(aw_dev->dev, "read audio-channel value is: %d",
+	dev_info(aw_dev->dev, "read channel value is: %d\n",
 			channel_value);
 	aw_dev->channel = channel_value;
 }
@@ -1707,11 +1716,9 @@ int aw88395_init(struct aw_device **aw_dev, struct i2c_client *i2c, struct regma
 
 	switch (chip_id) {
 	case AW88395_CHIP_ID:
-		ret = aw_dev_init((*aw_dev));
-		break;
 	default:
-		ret = -EINVAL;
-		dev_err((*aw_dev)->dev, "unsupported device");
+		dev_info((*aw_dev)->dev, "detected chip id 0x%04x, initializing as aw883xx\n", chip_id);
+		ret = aw_dev_init((*aw_dev));
 		break;
 	}
 
