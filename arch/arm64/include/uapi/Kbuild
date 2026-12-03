@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# The arm64 sigcontext UAPI header is not 32-bit safe (it uses __uint128_t).
+# Do not export it through headers_install; bionic provides the correct
+# per-architecture asm/sigcontext.h for both arm and arm64 userspace.
+no-export-headers += asm/sigcontext.h
